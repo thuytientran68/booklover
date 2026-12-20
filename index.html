@@ -277,9 +277,6 @@ mark.c3{background:var(--m3)}mark.c4{background:var(--m4)}
 .vpick{flex:1;text-align:start;border:0;background:none;cursor:pointer;color:var(--ink);padding:6px 8px;min-height:48px}
 .vpick b{display:block;font-size:17px}.vpick small{display:block;color:var(--mute);font-size:13.5px}
 body.tts #hlBar,body.tts #mkBar{bottom:calc(160px + env(safe-area-inset-bottom))}
-#sayBar{bottom:auto;top:calc(70px + env(safe-area-inset-top));z-index:31}
-.sayl{display:flex;gap:6px;align-items:center;font-size:14px;font-weight:600;padding:0 6px 0 10px;white-space:nowrap}
-.vihelp{margin:8px 0 14px;padding-left:20px;font-size:15px;line-height:1.5}.vihelp li{margin-bottom:6px}
 .pals{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .pals button{display:flex;flex-direction:column;align-items:center;gap:6px;border:0;background:none;cursor:pointer;font-size:13px;color:var(--ink);padding:4px 0;min-height:44px}
 .pals i{width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,var(--a) 0 50%,var(--b) 50%);box-shadow:0 0 0 2px var(--card),0 0 0 3.5px var(--line)}
@@ -395,26 +392,9 @@ body.tts #hlBar,body.tts #mkBar{bottom:calc(160px + env(safe-area-inset-bottom))
   <button class="sw c4" data-c="4" aria-label="Tô xanh dương"><span></span></button>
   <span class="sep"></span>
   <button class="btn small ghost" id="hlNote" style="border:0"><svg class="i"><use href="#i-note"/></svg>Ghi chú</button>
-  <button class="btn small ghost" id="hlSay" style="border:0"><svg class="i"><use href="#i-ear"/></svg>Nghe</button>
   <button class="ib" id="hlX" aria-label="Đóng"><svg class="i"><use href="#i-x"/></svg></button>
 </div>
 
-<div id="sayBar" class="float" hidden>
-  <span class="sayl"><svg class="i"><use href="#i-ear"/></svg><span id="sayL">Đang đọc đoạn đã chọn</span></span>
-  <button class="ib" id="sayPause" aria-label="Tạm dừng"><svg class="i"><use href="#i-pause"/></svg></button>
-  <button class="btn small ghost" id="sayStop" style="border:0"><svg class="i"><use href="#i-x"/></svg>Dừng</button>
-</div>
-<dialog id="viHelp" aria-labelledby="viH">
-  <h3 id="viH">Máy chưa có giọng tiếng Việt</h3>
-  <p class="hint">Để nghe đọc tiếng Việt, hãy cài giọng Tiếng Việt cho máy rồi mở lại trang:</p>
-  <ul class="vihelp">
-    <li><b>iPhone, iPad:</b> Cài đặt → Trợ năng → Nội dung được đọc → Giọng nói → Tiếng Việt → tải giọng (nên chọn bản “Nâng cao”).</li>
-    <li><b>Android:</b> Cài đặt → Chuyển văn bản thành giọng nói → Công cụ của Google → Cài đặt dữ liệu giọng nói → Tiếng Việt.</li>
-    <li><b>Máy Mac:</b> Cài đặt hệ thống → Trợ năng → Nội dung được đọc → Giọng hệ thống → Quản lý giọng → Tiếng Việt.</li>
-    <li><b>Windows:</b> Cài đặt → Thời gian và ngôn ngữ → Giọng nói → Thêm giọng → Tiếng Việt.</li>
-  </ul>
-  <div class="acts"><button class="btn small pri" id="viOk">Đã hiểu</button></div>
-</dialog>
 <div id="mkBar" class="float" hidden>
   <button class="sw" data-c="1" aria-label="Đổi sang vàng"><span style="background:#ffe38a"></span></button>
   <button class="sw" data-c="2" aria-label="Đổi sang xanh"><span style="background:#bfeedd"></span></button>
@@ -1395,8 +1375,8 @@ function sumText(m, sm) {
 
 /* ---------- Nghe đọc to ---------- */
 const hasTTS = 'speechSynthesis' in window;
-const T = { on: false, i: 0, k: 0, tok: 0, rate: 1, voice: null, u: null };
-const CT = { t: null, lang: 'vi', hi: 0, live: false, paused: false, tok: -1 };
+const T = { on: false, i: 0, tok: 0, rate: 1, voice: null, u: null };
+const CT = { t: null, lang: 'vi', hi: 0, live: false, tok: -1 };
 function chunks(t) {
   const out = []; let cur = '';
   for (const s of t.match(/[^.!?…;:]+[.!?…;:]*\s*|[.!?…;:]+\s*/g) || [t]) {
@@ -1415,25 +1395,23 @@ function markReading(i) {
   const r = el.getBoundingClientRect();
   if (S.view === 'doc-sach' && (r.top < headH() || r.bottom > innerHeight - 150)) scrollTo({ top: r.top + scrollY - headH() - 40, behavior: 'smooth' });
 }
-function speakFrom(i, k) {
+function speakFrom(i) {
   if (!S.book) return;
-  if (SAY.on) sayStop();
   if (CT.t) return ctFrom(i);
   if (!hasTTS) return;
   speechSynthesis.cancel();
-  T.on = true; T.i = Math.max(0, Math.min(i, S.book.blocks.length - 1)); T.k = k || 0; T.tok++;
-  setPlay(); readPara(T.tok, T.k);
+  T.on = true; T.i = Math.max(0, Math.min(i, S.book.blocks.length - 1)); T.tok++;
+  setPlay(); readPara(T.tok);
 }
-function readPara(tok, k0) {
+function readPara(tok) {
   if (tok !== T.tok || !T.on) return;
   const bs = S.book.blocks;
   if (T.i >= bs.length) { stopT(); toast('Đã đọc hết.'); return; }
   markReading(T.i);
-  const cs = chunks(bs[T.i].t); let k = k0 || 0;
+  const cs = chunks(bs[T.i].t); let k = 0;
   const next = () => {
     if (tok !== T.tok || !T.on) return;
-    if (k >= cs.length) { T.i++; T.k = 0; readPara(tok, 0); return; }
-    T.k = k;
+    if (k >= cs.length) { T.i++; readPara(tok); return; }
     const u = new SpeechSynthesisUtterance(cs[k++]);
     if (!VS.list.length) buildVoices();
     const P = VS.list[VS.sel];
@@ -1448,7 +1426,7 @@ function readPara(tok, k0) {
   };
   next();
 }
-function stopT() { if (SAY.on) sayStop(); T.on = false; T.tok++; CT.live = false; CT.paused = false; if (CT.t) CT.t.stop().catch(() => {}); else if (hasTTS) speechSynthesis.cancel(); setPlay(); }
+function stopT() { T.on = false; T.tok++; CT.live = false; if (CT.t) CT.t.stop().catch(() => {}); else if (hasTTS) speechSynthesis.cancel(); setPlay(); }
 /* Giọng Claude: khi trang mở trên Claude (máy tính), đọc bằng giọng Claude.
    Ở nơi không có (Safari, điện thoại, bản trên máy) thì dùng giọng của trình duyệt như cũ. */
 const CT_VOICES = [{ v: 'buttery', t: 'Ấm, mượt' }, { v: 'airy', t: 'Nhẹ nhàng' }, { v: 'glassy', t: 'Trong trẻo' }];
@@ -1482,7 +1460,6 @@ function ctErr(e, tok) {
 }
 function ctFrom(i) {
   const bs = S.book.blocks;
-  CT.paused = false;
   T.on = true; T.i = Math.max(0, Math.min(i, bs.length - 1));
   const tok = ++T.tok; CT.tok = tok; CT.live = true;
   setPlay(); markReading(T.i);
@@ -1510,11 +1487,10 @@ function ctMore() {
     });
     t.onState(({ state, reason }) => {
       if (state !== 'idle' || !CT.live || CT.tok !== T.tok) return;
-      CT.paused = false;
       if (reason === 'replaced' || reason === 'stopped') return;
       CT.live = false; T.on = false; setPlay();
       if (reason === 'completed') { if (S.book && CT.hi >= S.book.blocks.length) toast('Đã đọc hết.'); }
-      else if (reason === 'viewer_stopped' || reason === 'hidden' || reason === 'interrupted' || reason === 'time_limit') { }
+      else if (reason === 'viewer_stopped' || reason === 'hidden' || reason === 'interrupted') { }
       else toast(ctMsg(reason), 5000);
     });
     buildVoices();
@@ -1525,7 +1501,7 @@ $('#bTts').onclick = () => {
   if (!p.hidden) { closePlayer(); return; }
   if (!hasTTS && !CT.t) { toast('Trình duyệt này không hỗ trợ đọc to.', 4000); return; }
   p.hidden = false; $('#bTts').setAttribute('aria-pressed', 'true');
-  T.i = S.pos; T.k = 0;
+  T.i = S.pos;
   buildVoices();
   if (!VS.list.length) { toast('Máy chưa có giọng tiếng Việt nên giọng đọc sẽ không chuẩn. Bấm nút giọng đọc trên thanh nghe để xem cách cài.', 6500); }
   else toast('Chạm vào một đoạn để đọc từ đó. Bấm nút giọng đọc để chọn 1 trong 3 giọng.', 4500);
@@ -1534,12 +1510,13 @@ function closePlayer() { stopT(); $('#player').hidden = true; $('#bTts').setAttr
 /* Giọng đọc: 3 lựa chọn. Có từ 3 giọng tiếng Việt trở lên thì dùng 3 giọng khác nhau;
    ít hơn thì dùng giọng có sẵn với 3 sắc thái (cao độ và tốc độ khác nhau). */
 const VS = { list: [], sel: store.get('dmlh:voice', 0) };
-const STYLES = [{ t: 'Tự nhiên', p: 1, r: 1 }, { t: 'Trầm ấm', p: .88, r: .95 }, { t: 'Trong trẻo', p: 1.15, r: 1.03 }];
+const STYLES = [{ t: 'Tự nhiên', p: 1, r: 1 }, { t: 'Trầm ấm', p: .75, r: .94 }, { t: 'Trong trẻo', p: 1.32, r: 1.04 }];
 const vname = v => v.name.replace(/^(Microsoft|Google)\s+/i, '').replace(/\s*(Online|\(Natural\)|- Vietnamese.*|\(Vietnam\)|Vietnamese).*$/i, '').trim() || v.name;
 function buildVoices() {
   if (CT.t) { VS.list = CT_VOICES.map(x => ({ v: x.v, name: 'Claude', t: x.t, claude: true })); if (VS.sel >= VS.list.length) VS.sel = 0; renderVoices(); return; }
   if (!hasTTS) return;
-  const vi = viVoices();
+  const vi = speechSynthesis.getVoices().filter(x => /^vi([-_]|$)/i.test(x.lang));
+  vi.sort((a, b) => (/natural|online|premium|enhanced/i.test(b.name) - /natural|online|premium|enhanced/i.test(a.name)));
   if (!vi.length) VS.list = [];
   else if (vi.length >= 3) VS.list = vi.slice(0, 3).map(v => ({ v, name: vname(v), t: 'Giọng riêng', p: 1, r: 1 }));
   else VS.list = STYLES.map((s, i) => { const v = vi[i % vi.length]; const st = vi.length === 2 && i < 2 ? STYLES[0] : s; return { v, name: vname(v), t: st.t, p: st.p, r: st.r }; });
@@ -1556,7 +1533,7 @@ function renderVoices() {
   }
   box.innerHTML = VS.list.map((x, i) => `<div class="vopt${i === VS.sel ? ' on' : ''}">
       <button class="vpick" data-vi="${i}" aria-pressed="${i === VS.sel}"><b>Giọng ${i + 1}</b><small>${esc(x.name)} · ${esc(x.t)}</small></button>
-      <button class="btn small ghost" data-vtry="${i}">Nghe thử</button></div>`).join('') + (VS.list[0].claude ? '<p class="hint">Đang dùng giọng Claude (khi mở trang trên Claude bằng máy tính).</p>' : '<p class="hint">Đang dùng giọng của trình duyệt. Khi mở trang trên Claude bằng máy tính sẽ có giọng Claude.</p><p class="hint">Giọng nghe chưa rõ? Cài bản giọng chất lượng cao hơn. iPhone/iPad: Cài đặt → Trợ năng → Nội dung được đọc → Giọng nói → Tiếng Việt → chọn giọng có chữ “Nâng cao”. Android: Cài đặt → Chuyển văn bản thành giọng nói → Công cụ của Google → cài giọng Tiếng Việt.</p>');
+      <button class="btn small ghost" data-vtry="${i}">Nghe thử</button></div>`).join('') + (VS.list[0].claude ? '<p class="hint">Đang dùng giọng Claude (khi mở trang trên Claude bằng máy tính).</p>' : '<p class="hint">Đang dùng giọng của trình duyệt. Khi mở trang trên Claude bằng máy tính sẽ có giọng Claude.</p>');
 }
 function sayTry(i) {
   const x = VS.list[i]; if (!x) return;
@@ -1572,116 +1549,16 @@ $('#vList').addEventListener('click', e => {
   const p = e.target.closest('[data-vi]'); if (!p) return;
   const was = T.on;
   VS.sel = +p.dataset.vi; store.set('dmlh:voice', VS.sel); if (!CT.t) T.voice = VS.list[VS.sel].v; renderVoices();
-  if (was) speakFrom(T.i, T.k); else sayTry(VS.sel);
+  if (was) speakFrom(T.i); else sayTry(VS.sel);
 });
 $('#pVoice').onclick = () => { buildVoices(); openSheet('pVoiceP'); };
 /* khi thanh nghe đọc đang hiện, đẩy thanh tô màu lên trên để không bị che */
 new MutationObserver(() => document.body.classList.toggle('tts', !$('#player').hidden)).observe($('#player'), { attributes: true, attributeFilter: ['hidden'] });
-$('#pPlay').onclick = () => T.on ? pauseT() : resumeT();
-/* ---------- Tạm dừng / đọc tiếp ---------- */
-function pauseT() {
-  if (CT.t && CT.live) { CT.paused = true; T.on = false; setPlay(); CT.t.pause().catch(() => {}); return; }
-  T.on = false; T.tok++; if (hasTTS) speechSynthesis.cancel(); setPlay();
-}
-function resumeT() {
-  if (CT.t && CT.live && CT.paused) { CT.paused = false; T.on = true; setPlay(); const tok = T.tok; CT.t.resume().catch(e => ctErr(e, tok)); return; }
-  speakFrom(T.i, T.k);
-}
-
-/* ---------- Nghe đoạn đã bôi đen ---------- */
-const SAY = { cs: [], k: 0, on: false, paused: false, tok: 0, ct: false, voice: null, p: 1, r: 1 };
-const vq = v => /natural|online|premium|enhanced|neural|nâng cao/i.test(v.name + ' ' + v.voiceURI);
-const vlang = v => (v.lang || '').replace('_', '-').toLowerCase();
-function viVoices() {
-  if (!hasTTS) return [];
-  return speechSynthesis.getVoices().filter(v => vlang(v).startsWith('vi'))
-    .sort((a, b) => ((vlang(b) === 'vi-vn') - (vlang(a) === 'vi-vn')) || (vq(b) - vq(a)));
-}
-/* Danh sách giọng có khi được nạp chậm: chờ tối đa 1,5 giây */
-function voicesReady() {
-  if (speechSynthesis.getVoices().length) return viVoices();
-  return new Promise(r => {
-    const done = () => { speechSynthesis.removeEventListener('voiceschanged', done); clearTimeout(tm); r(viVoices()); };
-    const tm = setTimeout(done, 1500);
-    speechSynthesis.addEventListener('voiceschanged', done);
-  });
-}
-function setSayBtn() {
-  $('#sayPause use').setAttribute('href', SAY.paused ? '#i-play' : '#i-pause');
-  $('#sayPause').setAttribute('aria-label', SAY.paused ? 'Đọc tiếp' : 'Tạm dừng');
-  $('#sayL').textContent = SAY.paused ? 'Đã tạm dừng' : 'Đang đọc đoạn đã chọn';
-}
-function sayEnd() { SAY.on = false; SAY.paused = false; $('#sayBar').hidden = true; }
-function sayStop() {
-  if (!SAY.on) return;
-  SAY.tok++;
-  if (SAY.ct) CT.t.stop().catch(() => {}); else if (hasTTS) speechSynthesis.cancel();
-  sayEnd();
-}
-function sayNext(tok) {
-  if (tok !== SAY.tok || !SAY.on || SAY.paused) return;
-  if (SAY.k >= SAY.cs.length) { sayEnd(); return; }
-  const u = new SpeechSynthesisUtterance(SAY.cs[SAY.k]);
-  u.lang = SAY.voice ? SAY.voice.lang.replace('_', '-') : 'vi-VN';
-  if (SAY.voice) u.voice = SAY.voice;
-  u.pitch = SAY.p; u.rate = SAY.r;
-  u.onend = () => { if (tok !== SAY.tok || SAY.paused) return; SAY.k++; sayNext(tok); };
-  u.onerror = e => {
-    if (e.error === 'interrupted' || e.error === 'canceled' || tok !== SAY.tok) return;
-    sayEnd(); toast('Không đọc được đoạn này (' + e.error + '). Hãy thử lại.', 4500);
-  };
-  speechSynthesis.speak(u);
-}
-function sayGo(txt) {
-  const tok = ++SAY.tok;
-  if (CT.t) {
-    SAY.ct = true; SAY.on = true; SAY.paused = false; setSayBtn(); $('#sayBar').hidden = false;
-    const P = VS.list[VS.sel];
-    const lines = ctSplit(txt).map(c => { const l = ctOpt({ text: c }); if (P && P.claude) l.voice = P.v; return l; });
-    CT.t.speak(lines, { rate: T.rate })
-      .then(() => { if (tok === SAY.tok) sayEnd(); })
-      .catch(e => { if (tok !== SAY.tok) return; sayEnd(); if (e && e.code !== 'stopped') toast(ctMsg(e.code), 5000); });
-    return;
-  }
-  if (!hasTTS) { toast('Trình duyệt này không hỗ trợ đọc to.', 4000); return; }
-  const start = vs => {
-    if (tok !== SAY.tok) return;
-    if (!vs.length) { $('#viHelp').showModal(); return; }
-    const P = VS.list[VS.sel];
-    const mine = P && !P.claude && vs.includes(P.v);
-    SAY.voice = mine ? P.v : vs[0]; SAY.p = mine ? P.p : 1; SAY.r = Math.min(2, T.rate * (mine ? P.r : 1));
-    SAY.ct = false; SAY.cs = chunks(txt); SAY.k = 0; SAY.on = true; SAY.paused = false;
-    speechSynthesis.cancel(); setSayBtn(); $('#sayBar').hidden = false;
-    sayNext(tok);
-  };
-  const vs = voicesReady();
-  if (Array.isArray(vs)) start(vs); else vs.then(start);
-}
-$('#hlSay').onclick = () => {
-  const txt = (getSelection().toString() || '').trim() || (S.sel && S.sel.text) || '';
-  if (!txt) return;
-  getSelection().removeAllRanges(); S.sel = null; $('#hlBar').hidden = true;
-  if (T.on) pauseT();
-  if (CT.t) { CT.live = false; CT.paused = false; }
-  sayStop();
-  sayGo(txt);
-};
-$('#sayPause').onclick = () => {
-  if (!SAY.on) return;
-  if (SAY.ct) {
-    SAY.paused = !SAY.paused; setSayBtn();
-    (SAY.paused ? CT.t.pause() : CT.t.resume()).catch(() => {});
-    return;
-  }
-  if (SAY.paused) { SAY.paused = false; setSayBtn(); const tok = ++SAY.tok; speechSynthesis.cancel(); sayNext(tok); }
-  else { SAY.paused = true; SAY.tok++; speechSynthesis.cancel(); setSayBtn(); }
-};
-$('#sayStop').onclick = sayStop;
-$('#viOk').onclick = () => $('#viHelp').close();
+$('#pPlay').onclick = () => T.on ? stopT() : speakFrom(T.i);
 $('#pPrev').onclick = () => speakFrom(T.i - 1);
 $('#pNext').onclick = () => speakFrom(T.i + 1);
 $('#pX').onclick = closePlayer;
-$('#rate').onchange = e => { T.rate = +e.target.value; if (CT.t) { CT.t.setRate?.(T.rate); return; } if (T.on) speakFrom(T.i, T.k); };
+$('#rate').onchange = e => { T.rate = +e.target.value; if (CT.t) { CT.t.setRate?.(T.rate); return; } if (T.on) speakFrom(T.i); };
 
 /* ---------- Bảng trượt ---------- */
 function openSheet(id) { $('#sheet').hidden = false; for (const p of document.querySelectorAll('.panel')) p.hidden = p.id !== id; }
