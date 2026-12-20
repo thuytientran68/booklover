@@ -622,7 +622,7 @@ function toast(m, ms = 2600) { const t = $('#toast'); t.textContent = m; t.class
 /* ---------- Lưu sách trong IndexedDB ---------- */
 let dbp;
 function db() { return dbp || (dbp = new Promise((res, rej) => { const r = indexedDB.open('dmlh', 1); r.onupgradeneeded = () => r.result.createObjectStore('books'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); })); }
-async function idb(mode, fn) { const d = await db(); return new Promise((res, rej) => { const tx = d.transaction('books', mode); const r = fn(tx.objectStore('books')); tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error); }); }
+async function idb(mode, fn) { const d = await db(); return new Promise((res, rej) => { const tx = d.transaction('books', mode); const r = fn(tx.objectStore('books')); tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new DOMException('Giao dịch bị huỷ', 'AbortError')); }); }
 const idbPut = (id, v) => idb('readwrite', s => s.put(v, id));
 const idbGet = id => idb('readonly', s => s.get(id));
 const idbDel = id => idb('readwrite', s => s.delete(id));
@@ -1872,17 +1872,73 @@ const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQ
 const abKey = (id, n) => 'abf:' + id + ':' + n;
 const clock = s => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
 const abTotal = b => b.tracks.reduce((s, t) => s + (t.dur || 0), 0);
+const abLen = b => { const s = abTotal(b), h = Math.floor(s / 3600), m = Math.round(s % 3600 / 60); const d = h ? `${h} giờ${m ? " " + m + " phút" : ""}` : clock(s); return b.tracks.length > 1 ? `${b.tracks.length} chương · ${d}` : d; };
 const abPos = id => store.get('dmlh:abpos:' + id, null);
 const abBook = () => AB.list.find(b => b.id === AB.cur);
-const abBase = n => n.replace(/\.[^.]+$/, '').replace(/_+/g, ' ').trim();
+const abBase = n => n.normalize('NFC').replace(/\.[^.]+$/, '').replace(/_+/g, ' ').trim();
+const PART_W = '(?:phần|chương|tập|part|chapter|p)';
+/* "Ba Người Thầy Vĩ Đại - Phần 03" trong cuốn "Ba Người Thầy Vĩ Đại" → "Phần 3" */
+function partName(base, title) {
+  let r = base;
+  if (title && base.toLowerCase().startsWith(title.toLowerCase())) r = base.slice(title.length);
+  r = r.replace(/^[\s\-–_.,:#]+/, '').trim();
+  const m = r.match(new RegExp('^' + PART_W + '?\\s*0*(\\d+)$', 'i'));
+  if (m) return 'Phần ' + m[1];
+  return r || base;
+}
 const abSame = () => AB.loaded && AB.bid === AB.cur;
 function abPct(b) {
   const p = abPos(b.id), tot = abTotal(b); if (!p || !tot) return 0;
   let s = 0; for (let i = 0; i < p.t && i < b.tracks.length; i++) s += b.tracks[i].dur || 0;
   return Math.min(100, Math.round((s + p.s) / tot * 100));
 }
-const abSaveList = () => idbPut('ab:list', AB.list).catch(() => toast('Không lưu được danh sách sách nói.', 4000));
+const abSaveList = () => idbPut('ab:list', AB.list.filter(b => !b.pre)).catch(() => toast('Không lưu được danh sách sách nói.', 4000));
 
+/* Lưu file âm thanh: thử lưu nguyên file; nếu trình duyệt từ chối (Safari hay báo lỗi với file lớn)
+   thì cắt thành từng phần 4 MB. Lỗi thật sự hết chỗ thì báo đúng là hết chỗ. */
+const AB_PART = 4 * 1024 * 1024;
+const isQuota = e => !!e && (e.name === 'QuotaExceededError' || e.code === 22 || /quota|space|disk/i.test(e.message || ''));
+async function abPutFile(key, f) {
+  try { await idbPut(key, f); return; } catch (e) { if (isQuota(e)) throw e; }
+  const n = Math.max(1, Math.ceil(f.size / AB_PART)), type = f.type || 'audio/mpeg';
+  let asBuf = false, j = 0;
+  try {
+    for (; j < n; j++) {
+      const part = f.slice(j * AB_PART, Math.min(f.size, (j + 1) * AB_PART));
+      const buf = await part.arrayBuffer();
+      if (!asBuf) { try { await idbPut(key + ':' + j, new Blob([buf], { type })); continue; } catch (e) { if (isQuota(e)) throw e; asBuf = true; } }
+      await idbPut(key + ':' + j, buf);
+    }
+    await idbPut(key, { parts: n, type, size: f.size });
+  } catch (e) {
+    for (let k = 0; k <= j; k++) await idbDel(key + ':' + k).catch(() => {});
+    throw e;
+  }
+}
+async function abGetFile(key) {
+  const v = await idbGet(key);
+  if (!v) return null;
+  if (v instanceof Blob) return v;
+  if (v instanceof ArrayBuffer) return new Blob([v]);
+  if (v.parts) {
+    const arr = [];
+    for (let j = 0; j < v.parts; j++) { const p = await idbGet(key + ':' + j); if (!p) return null; arr.push(p); }
+    return new Blob(arr, { type: v.type });
+  }
+  return null;
+}
+async function abDelFile(key) {
+  let v = null; try { v = await idbGet(key); } catch (e) { }
+  if (v && v.parts) for (let j = 0; j < v.parts; j++) await idbDel(key + ':' + j).catch(() => {});
+  await idbDel(key).catch(() => {});
+}
+async function abSaveErr(e, name) {
+  if (isQuota(e)) {
+    let free = '';
+    try { const s = await navigator.storage.estimate(); if (s.quota) free = ` Trình duyệt chỉ còn cho trang dùng khoảng ${mb(Math.max(0, s.quota - (s.usage || 0)))}.`; } catch (x) { }
+    toast(`Không đủ chỗ lưu “${name}”.${free} Hãy xoá bớt sách nói cũ hoặc giải phóng bộ nhớ máy.`, 7000);
+  } else toast(`Trình duyệt không lưu được “${name}” (${(e && e.name) || 'lỗi lạ'}). Hãy thử lại, hoặc mở trang bằng Safari/Chrome thường, không phải chế độ ẩn danh.`, 7000);
+}
 /* Đọc tên, tác giả, số chương và ảnh bìa trong thẻ ID3 của file mp3 */
 async function id3(file) {
   const out = {};
@@ -1933,6 +1989,7 @@ const commonPrefix = a => {
   let p = a[0] || '';
   for (const s of a) while (p && !s.startsWith(p)) p = p.slice(0, -1);
   p = p.replace(/[\s\-–_.,:()[\]#0-9]+$/, '').trim();
+  p = p.replace(new RegExp('[\\s\\-–_.,:]+' + PART_W + '$', 'i'), '').replace(/[\s\-–_.,:()[\]#0-9]+$/, '').trim();
   return p.length >= 3 ? p : '';
 };
 async function abImport(files, into) {
@@ -1955,25 +2012,35 @@ async function abImport(files, into) {
       const pic = metas.find(m => m.tag.pic);
       if (pic) { try { b.cover = (await shrink(pic.tag.pic, 360, .82)).src; } catch (e) { } }
     }
-    let n = b.tracks.reduce((m, t) => Math.max(m, t.n + 1), 0), added = 0;
+    let n = b.tracks.reduce((m, t) => Math.max(m, t.n + 1), 0), added = 0, failed = false;
     for (const m of metas) {
-      try { await idbPut(abKey(b.id, n), m.f); }
-      catch (e) { toast('Máy hết chỗ lưu, không thêm được “' + m.f.name + '”.', 5000); break; }
-      b.tracks.push({ n, name: m.tag.TIT2 || abBase(m.f.name), dur: m.dur }); n++; added++;
+      try { await abPutFile(abKey(b.id, n), m.f); }
+      catch (e) { failed = true; await abSaveErr(e, m.f.name); break; }
+      b.tracks.push({ n, name: m.tag.TIT2 || (metas.length > 1 || into ? partName(abBase(m.f.name), b.title) : abBase(m.f.name)), dur: m.dur }); n++; added++;
     }
     if (!b.tracks.length) return;
     if (!into) AB.list.unshift(b);
     await abSaveList();
-    toast(into ? `Đã thêm ${added} chương.` : `Đã thêm “${b.title}” lên kệ.`);
+    if (!failed) toast(into ? `Đã thêm ${added} chương.` : `Đã thêm “${b.title}” lên kệ.`);
     if (into && AB.bid === into.id) abPrep();
     abSelect(b.id);
   } finally { AB.importing = false; }
 }
 
+/* Sách nói có sẵn: sachnoi/danh-sach.js (chỉ có ở bản trên máy) khai báo window.SACHNOI_SAN */
+function abMergePre() {
+  const hid = store.get('dmlh:abhidden', []), saved = store.get('dmlh:abdur', {});
+  for (const p of (window.SACHNOI_SAN || [])) {
+    if (hid.includes(p.id) || AB.list.some(b => b.id === p.id)) continue;
+    const b = JSON.parse(JSON.stringify(p)); b.pre = 1; b.cover = b.cover || '';
+    for (const t of b.tracks) if (saved[p.id + ':' + t.n]) t.dur = saved[p.id + ':' + t.n];
+    AB.list.push(b);
+  }
+}
 /* ---- Vẽ kệ và trình phát ---- */
 function abLi(b) {
   const pct = abPct(b), p = abPos(b.id), done = pct >= 99;
-  const cap = done ? 'Đã nghe xong' : (p && pct ? `Đã nghe ${pct}%` : `${b.tracks.length} chương · ${clock(abTotal(b))}`);
+  const cap = done ? 'Đã nghe xong' : (p && pct ? `Đã nghe ${pct}%` : abLen(b));
   return `<li><button class="bkc${b.id === AB.cur ? ' sel' : ''}" data-ab="${esc(b.id)}" style="--c:${colOf(b.id)}" aria-label="${esc(b.title)}, ${esc(cap)}">
       <span class="cv">${b.cover ? `<img src="${esc(b.cover)}" alt="">` : `<span class="gen"><span>${esc(b.title)}</span><svg class="i"><use href="#i-ear"/></svg></span>`}</span>
       ${done ? '<span class="badge">✓</span>' : (p && pct ? `<span class="pg"><i style="width:${Math.max(4, pct)}%"></i></span>` : '')}</button>
@@ -1993,11 +2060,13 @@ function renderABNow() {
   const cv = $('#abCv'); cv.style.setProperty('--c', colOf(b.id));
   cv.innerHTML = b.cover ? `<img src="${esc(b.cover)}" alt="">` : '<span class="gen"><svg class="i"><use href="#i-ear"/></svg></span>';
   $('#abT').textContent = b.title;
-  $('#abA').textContent = (b.author ? b.author + ' · ' : '') + `${b.tracks.length} chương · ${clock(abTotal(b))}`;
+  $('#abA').textContent = (b.author ? b.author + ' · ' : '') + abLen(b);
   const ti = abTi(b);
-  $('#abC').textContent = `Chương ${ti + 1}/${b.tracks.length}: ${b.tracks[ti].name}`;
+  $('#abC').textContent = b.tracks.length > 1 ? `Chương ${ti + 1}/${b.tracks.length}: ${b.tracks[ti].name}` : b.tracks[0].name;
   $('#abChS').textContent = `Danh sách chương (${b.tracks.length})`;
   $('#abList').innerHTML = b.tracks.map((t, i) => `<li><button data-abt="${i}"${i === ti ? ' aria-current="true"' : ''}><span>${i + 1}. ${esc(t.name)}</span><small>${clock(t.dur)}</small></button></li>`).join('');
+  $('#abAddT').hidden = !!b.pre;
+  $('#abDel').setAttribute('aria-label', b.pre ? 'Cất sách nói này khỏi kệ' : 'Xoá sách nói này');
   $('#abRate').value = String(AB.rate);
   abUI();
 }
@@ -2027,7 +2096,7 @@ function fillMini() {
   const want = b.cover ? 'img' : 'svg';
   if (c.dataset.k !== b.id + want) { c.dataset.k = b.id + want; c.innerHTML = b.cover ? `<img src="${esc(b.cover)}" alt="">` : '<svg class="i"><use href="#i-ear"/></svg>'; }
   $('#abmT').textContent = b.title;
-  $('#abmC').textContent = `Chương ${AB.t + 1}/${b.tracks.length} · ${clock(AU.currentTime)}`;
+  $('#abmC').textContent = (b.tracks.length > 1 ? `Chương ${AB.t + 1}/${b.tracks.length} · ` : '') + `${clock(AU.currentTime)} / ${clock(AU.duration || b.tracks[AB.t].dur)}`;
   abSetBtn($('#abmPlay'), !AU.paused);
 }
 
@@ -2047,17 +2116,21 @@ function abPlay() {
 async function abLoad(bid, t, s, play) {
   const b = AB.list.find(x => x.id === bid); if (!b || !b.tracks.length) return;
   t = Math.max(0, Math.min(t, b.tracks.length - 1));
-  let f = null;
-  try { f = await idbGet(abKey(bid, b.tracks[t].n)); } catch (e) { }
-  if (!f) { toast('Không tìm thấy file của chương này. Hãy thêm lại.', 4500); return; }
+  const tr = b.tracks[t]; let src = tr.url;
+  if (!src) {
+    let f = null;
+    try { f = await abGetFile(abKey(bid, tr.n)); } catch (e) { }
+    if (!f) { toast('Không tìm thấy file của chương này. Hãy thêm lại.', 4500); return; }
+    src = URL.createObjectURL(f instanceof Blob ? f : new Blob([f]));
+  }
   if (AB.url) URL.revokeObjectURL(AB.url);
-  AB.url = URL.createObjectURL(f instanceof Blob ? f : new Blob([f]));
+  AB.url = tr.url ? null : src;
   AB.bid = bid; AB.t = t; AB.loaded = true;
-  AU.src = AB.url;
+  AU.src = src;
   await new Promise(r => { let ok = false; const go = () => { if (ok) return; ok = true; AU.removeEventListener('loadedmetadata', go); r(); }; AU.addEventListener('loadedmetadata', go); setTimeout(go, 4000); });
   AU.defaultPlaybackRate = AB.rate; AU.playbackRate = AB.rate;
   if (s > 0 && s < (AU.duration || Infinity) - 1) { try { AU.currentTime = s; } catch (e) { } }
-  if (AU.duration && isFinite(AU.duration) && Math.abs((b.tracks[t].dur || 0) - AU.duration) > 1) { b.tracks[t].dur = AU.duration; abSaveList(); }
+  if (AU.duration && isFinite(AU.duration) && Math.abs((b.tracks[t].dur || 0) - AU.duration) > 1) { b.tracks[t].dur = AU.duration; abSaveList(); if (b.pre) { const s = store.get('dmlh:abdur', {}); s[b.id + ':' + b.tracks[t].n] = AU.duration; store.set('dmlh:abdur', s); } }
   abMeta(); abSavePos();
   if (S.view === 'sach-noi') renderABNow(); else abUI();
   if (play) abPlay();
@@ -2066,11 +2139,12 @@ async function abLoad(bid, t, s, play) {
 /* Đọc sẵn file chương sau vào bộ nhớ để khi hết chương chuyển ngay (cả lúc màn hình tắt) */
 async function abPrep() {
   const bid = AB.bid, t = AB.t + 1, b = AB.list.find(x => x.id === bid);
-  if (AB.next && (AB.next.bid !== bid || AB.next.t !== t)) { URL.revokeObjectURL(AB.next.url); AB.next = null; }
+  if (AB.next && (AB.next.bid !== bid || AB.next.t !== t)) abDropNext();
   if (!b || t >= b.tracks.length || AB.next) return;
-  try { const f = await idbGet(abKey(bid, b.tracks[t].n)); if (f && AB.bid === bid && AB.t === t - 1) AB.next = { bid, t, url: URL.createObjectURL(f instanceof Blob ? f : new Blob([f])) }; } catch (e) { }
+  if (b.tracks[t].url) { AB.next = { bid, t, url: b.tracks[t].url, pre: 1 }; return; }
+  try { const f = await abGetFile(abKey(bid, b.tracks[t].n)); if (f && AB.bid === bid && AB.t === t - 1) AB.next = { bid, t, url: URL.createObjectURL(f instanceof Blob ? f : new Blob([f])) }; } catch (e) { }
 }
-function abDropNext() { if (AB.next) { URL.revokeObjectURL(AB.next.url); AB.next = null; } }
+function abDropNext() { if (AB.next) { if (!AB.next.pre) URL.revokeObjectURL(AB.next.url); AB.next = null; } }
 function abSavePos() {
   if (!AB.loaded || !AB.bid) return;
   AB.saveT = Date.now();
@@ -2131,7 +2205,7 @@ AU.addEventListener('ended', () => {
     if (n && n.bid === AB.bid && n.t === AB.t + 1) {
       /* chuyển chương ngay trong sự kiện, không chờ: trình duyệt cho phát tiếp khi màn hình tắt */
       AB.next = null; if (AB.url) URL.revokeObjectURL(AB.url);
-      AB.url = n.url; AB.t = n.t; AU.src = n.url; AU.playbackRate = AB.rate;
+      AB.url = n.pre ? null : n.url; AB.t = n.t; AU.src = n.url; AU.playbackRate = AB.rate;
       const p = AU.play(); if (p) p.catch(() => {});
       abMeta(); abSavePos(); if (S.view === 'sach-noi') renderABNow(); else abUI();
       AU.addEventListener('loadedmetadata', () => { AU.playbackRate = AB.rate; const d = AU.duration; if (d && isFinite(d) && Math.abs((b.tracks[AB.t].dur || 0) - d) > 1) { b.tracks[AB.t].dur = d; abSaveList(); } }, { once: true });
@@ -2201,17 +2275,24 @@ $('#abSleep').onchange = e => {
   tick(); AB.sleepI = setInterval(tick, 20000);
   AB.sleepT = setTimeout(() => { AU.pause(); sleepOff(); toast('Đã tắt theo hẹn giờ.'); }, m * 60000);
 };
-$('#abDel').onclick = () => { const b = abBook(); if (!b) return; $('#abxP').textContent = `“${b.title}” và chỗ nghe dở sẽ bị xoá khỏi trình duyệt này.`; $('#abDelDlg').showModal(); };
+$('#abDel').onclick = () => {
+  const b = abBook(); if (!b) return;
+  $('#abxT').textContent = b.pre ? 'Cất sách nói này khỏi kệ?' : 'Xoá sách nói này?';
+  $('#abxP').textContent = b.pre ? `“${b.title}” sẽ được cất khỏi kệ. File gốc vẫn còn trong thư mục sachnoi.` : `“${b.title}” và chỗ nghe dở sẽ bị xoá khỏi trình duyệt này.`;
+  $('#abxYes').textContent = b.pre ? 'Cất khỏi kệ' : 'Xoá sách nói';
+  $('#abDelDlg').showModal();
+};
 $('#abxNo').onclick = () => $('#abDelDlg').close();
 $('#abxYes').onclick = async () => {
   $('#abDelDlg').close();
   const b = abBook(); if (!b) return;
   if (AB.bid === b.id) { AU.pause(); AB.loaded = false; abDropNext(); AB.bid = null; AU.removeAttribute('src'); AU.load(); if (AB.url) { URL.revokeObjectURL(AB.url); AB.url = null; } sleepOff(); }
-  for (const t of b.tracks) await idbDel(abKey(b.id, t.n)).catch(() => {});
+  if (b.pre) { const h = store.get('dmlh:abhidden', []); if (!h.includes(b.id)) h.push(b.id); store.set('dmlh:abhidden', h); }
+  else for (const t of b.tracks) await abDelFile(abKey(b.id, t.n));
   store.del ? store.del('dmlh:abpos:' + b.id) : localStorage.removeItem('dmlh:abpos:' + b.id);
   AB.list = AB.list.filter(x => x.id !== b.id); await abSaveList();
   AB.cur = null; store.set('dmlh:abcur', null); renderAB(); abMini();
-  toast('Đã xoá sách nói.');
+  toast(b.pre ? 'Đã cất sách nói khỏi kệ.' : 'Đã xoá sách nói.');
 };
 $('#abmPlay').onclick = () => { if (!AB.loaded) return; if (AU.paused) abPlay(); else AU.pause(); };
 $('#abmOpen').onclick = () => { AB.cur = AB.bid; store.set('dmlh:abcur', AB.cur); location.hash = 'sach-noi'; };
@@ -2227,6 +2308,7 @@ new MutationObserver(() => { abMini(); }).observe($('#player'), { attributes: tr
 new MutationObserver(() => { if (pgActive()) jump(S.pos); }).observe($('#abMini'), { attributes: true, attributeFilter: ['hidden'] });
 (async () => {
   try { AB.list = (await idbGet('ab:list')) || []; } catch (e) { AB.list = []; }
+  abMergePre();
   AB.cur = store.get('dmlh:abcur', null);
   if (AB.cur && !abBook()) AB.cur = null;
   if (S.view === 'sach-noi') renderAB();
