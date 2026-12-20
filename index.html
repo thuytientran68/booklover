@@ -1375,8 +1375,8 @@ function sumText(m, sm) {
 
 /* ---------- Nghe đọc to ---------- */
 const hasTTS = 'speechSynthesis' in window;
-const T = { on: false, i: 0, tok: 0, rate: 1, voice: null, u: null };
-const CT = { t: null, lang: 'vi', hi: 0, live: false, tok: -1 };
+const T = { on: false, i: 0, k: 0, off: 0, tok: 0, rate: 1, voice: null, u: null };
+const CT = { t: null, lang: 'vi', hi: 0, live: false, paused: false, tok: -1 };
 function chunks(t) {
   const out = []; let cur = '';
   for (const s of t.match(/[^.!?…;:]+[.!?…;:]*\s*|[.!?…;:]+\s*/g) || [t]) {
@@ -1395,24 +1395,27 @@ function markReading(i) {
   const r = el.getBoundingClientRect();
   if (S.view === 'doc-sach' && (r.top < headH() || r.bottom > innerHeight - 150)) scrollTo({ top: r.top + scrollY - headH() - 40, behavior: 'smooth' });
 }
-function speakFrom(i) {
+function speakFrom(i, k, off) {
   if (!S.book) return;
   if (CT.t) return ctFrom(i);
   if (!hasTTS) return;
   speechSynthesis.cancel();
-  T.on = true; T.i = Math.max(0, Math.min(i, S.book.blocks.length - 1)); T.tok++;
-  setPlay(); readPara(T.tok);
+  T.on = true; T.i = Math.max(0, Math.min(i, S.book.blocks.length - 1)); T.k = k || 0; T.off = off || 0; T.tok++;
+  setPlay(); readPara(T.tok, T.k, T.off);
 }
-function readPara(tok) {
+function readPara(tok, k0, off0) {
   if (tok !== T.tok || !T.on) return;
   const bs = S.book.blocks;
   if (T.i >= bs.length) { stopT(); toast('Đã đọc hết.'); return; }
   markReading(T.i);
-  const cs = chunks(bs[T.i].t); let k = 0;
+  const cs = chunks(bs[T.i].t); let k = k0 || 0, off = off0 || 0;
   const next = () => {
     if (tok !== T.tok || !T.on) return;
-    if (k >= cs.length) { T.i++; readPara(tok); return; }
-    const u = new SpeechSynthesisUtterance(cs[k++]);
+    if (k >= cs.length) { T.i++; T.k = 0; T.off = 0; readPara(tok, 0, 0); return; }
+    /* Nhớ câu (k) và chữ (off) đang đọc để Tạm dừng rồi đọc tiếp đúng chỗ */
+    const base = off; T.k = k; T.off = base;
+    const u = new SpeechSynthesisUtterance(cs[k].slice(base)); k++; off = 0;
+    u.onboundary = e => { if (tok === T.tok && typeof e.charIndex === 'number') T.off = base + e.charIndex; };
     if (!VS.list.length) buildVoices();
     const P = VS.list[VS.sel];
     u.lang = 'vi-VN'; if (P) { u.voice = P.v; u.pitch = P.p; u.rate = Math.min(2, T.rate * P.r); } else u.rate = T.rate;
@@ -1426,7 +1429,7 @@ function readPara(tok) {
   };
   next();
 }
-function stopT() { T.on = false; T.tok++; CT.live = false; if (CT.t) CT.t.stop().catch(() => {}); else if (hasTTS) speechSynthesis.cancel(); setPlay(); }
+function stopT() { T.on = false; T.tok++; CT.live = false; CT.paused = false; if (CT.t) CT.t.stop().catch(() => {}); else if (hasTTS) speechSynthesis.cancel(); setPlay(); }
 /* Giọng Claude: khi trang mở trên Claude (máy tính), đọc bằng giọng Claude.
    Ở nơi không có (Safari, điện thoại, bản trên máy) thì dùng giọng của trình duyệt như cũ. */
 const CT_VOICES = [{ v: 'buttery', t: 'Ấm, mượt' }, { v: 'airy', t: 'Nhẹ nhàng' }, { v: 'glassy', t: 'Trong trẻo' }];
@@ -1460,6 +1463,7 @@ function ctErr(e, tok) {
 }
 function ctFrom(i) {
   const bs = S.book.blocks;
+  CT.paused = false;
   T.on = true; T.i = Math.max(0, Math.min(i, bs.length - 1));
   const tok = ++T.tok; CT.tok = tok; CT.live = true;
   setPlay(); markReading(T.i);
@@ -1487,10 +1491,11 @@ function ctMore() {
     });
     t.onState(({ state, reason }) => {
       if (state !== 'idle' || !CT.live || CT.tok !== T.tok) return;
+      CT.paused = false;
       if (reason === 'replaced' || reason === 'stopped') return;
       CT.live = false; T.on = false; setPlay();
       if (reason === 'completed') { if (S.book && CT.hi >= S.book.blocks.length) toast('Đã đọc hết.'); }
-      else if (reason === 'viewer_stopped' || reason === 'hidden' || reason === 'interrupted') { }
+      else if (reason === 'viewer_stopped' || reason === 'hidden' || reason === 'interrupted' || reason === 'time_limit') { }
       else toast(ctMsg(reason), 5000);
     });
     buildVoices();
@@ -1501,12 +1506,21 @@ $('#bTts').onclick = () => {
   if (!p.hidden) { closePlayer(); return; }
   if (!hasTTS && !CT.t) { toast('Trình duyệt này không hỗ trợ đọc to.', 4000); return; }
   p.hidden = false; $('#bTts').setAttribute('aria-pressed', 'true');
-  T.i = S.pos;
+  T.i = S.pos; T.k = 0; T.off = 0;
   buildVoices();
   if (!VS.list.length) { toast('Máy chưa có giọng tiếng Việt nên giọng đọc sẽ không chuẩn. Bấm nút giọng đọc trên thanh nghe để xem cách cài.', 6500); }
   else toast('Chạm vào một đoạn để đọc từ đó. Bấm nút giọng đọc để chọn 1 trong 3 giọng.', 4500);
 };
 function closePlayer() { stopT(); $('#player').hidden = true; $('#bTts').setAttribute('aria-pressed', 'false'); const o = text.querySelector('.reading'); if (o) o.classList.remove('reading'); }
+/* Tạm dừng giữ nguyên chỗ đang đọc; Phát thì đọc tiếp từ đúng chữ đó */
+function pauseT() {
+  if (CT.t && CT.live) { CT.paused = true; T.on = false; setPlay(); CT.t.pause().catch(() => {}); return; }
+  T.on = false; T.tok++; if (hasTTS) speechSynthesis.cancel(); setPlay();
+}
+function resumeT() {
+  if (CT.t && CT.live && CT.paused) { CT.paused = false; T.on = true; setPlay(); const tok = T.tok; CT.t.resume().catch(e => ctErr(e, tok)); return; }
+  speakFrom(T.i, T.k, T.off);
+}
 /* Giọng đọc: 3 lựa chọn. Có từ 3 giọng tiếng Việt trở lên thì dùng 3 giọng khác nhau;
    ít hơn thì dùng giọng có sẵn với 3 sắc thái (cao độ và tốc độ khác nhau). */
 const VS = { list: [], sel: store.get('dmlh:voice', 0) };
@@ -1549,16 +1563,16 @@ $('#vList').addEventListener('click', e => {
   const p = e.target.closest('[data-vi]'); if (!p) return;
   const was = T.on;
   VS.sel = +p.dataset.vi; store.set('dmlh:voice', VS.sel); if (!CT.t) T.voice = VS.list[VS.sel].v; renderVoices();
-  if (was) speakFrom(T.i); else sayTry(VS.sel);
+  if (was) speakFrom(T.i, T.k, T.off); else sayTry(VS.sel);
 });
 $('#pVoice').onclick = () => { buildVoices(); openSheet('pVoiceP'); };
 /* khi thanh nghe đọc đang hiện, đẩy thanh tô màu lên trên để không bị che */
 new MutationObserver(() => document.body.classList.toggle('tts', !$('#player').hidden)).observe($('#player'), { attributes: true, attributeFilter: ['hidden'] });
-$('#pPlay').onclick = () => T.on ? stopT() : speakFrom(T.i);
+$('#pPlay').onclick = () => T.on ? pauseT() : resumeT();
 $('#pPrev').onclick = () => speakFrom(T.i - 1);
 $('#pNext').onclick = () => speakFrom(T.i + 1);
 $('#pX').onclick = closePlayer;
-$('#rate').onchange = e => { T.rate = +e.target.value; if (CT.t) { CT.t.setRate?.(T.rate); return; } if (T.on) speakFrom(T.i); };
+$('#rate').onchange = e => { T.rate = +e.target.value; if (CT.t) { CT.t.setRate?.(T.rate); return; } if (T.on) speakFrom(T.i, T.k, T.off); };
 
 /* ---------- Bảng trượt ---------- */
 function openSheet(id) { $('#sheet').hidden = false; for (const p of document.querySelectorAll('.panel')) p.hidden = p.id !== id; }
